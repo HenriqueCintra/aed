@@ -26,6 +26,8 @@ Este repositório combina um backend FastAPI com um frontend React/Vite para tra
 
 ⚠️ A variável `VITE_API_BASE_URL` pode ser ajustada para apontar para um backend remoto, mas o padrão é `http://localhost:8000/api`.
 
+> O backend agora depende de `google-genai` (substitui `google-generativeai`). Execute `pip install -r requirements.txt` antes de subir o servidor para carregar o cliente atual do Gemini.
+
 ## Endpoints principais
 
 | Método | Endpoint | Descrição |

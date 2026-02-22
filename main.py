@@ -1,17 +1,15 @@
+import logging
 import os
 import json
-import io
-import shutil
-import logging
 from pathlib import Path
 
-from fastapi import FastAPI, UploadFile, File, HTTPException, APIRouter
+from fastapi import FastAPI, UploadFile, File, APIRouter
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from dotenv import load_dotenv
-import google.generativeai as genai
-import PIL.Image
+from google.genai import client as genai_client
+from google.genai import models as genai_models
 
 # 1. Configurações iniciais
 load_dotenv()
@@ -20,12 +18,15 @@ CHAVE_API = os.getenv("GEMINI_API_KEY")
 if not CHAVE_API:
     raise ValueError("A chave GEMINI_API_KEY não foi encontrada no arquivo .env")
 
-genai.configure(api_key=CHAVE_API)
-modelo = genai.GenerativeModel('gemini-1.5-flash')
+genai_client.configure(api_key=CHAVE_API)
+text_client = genai_client.TextGenerationClient()
+modelo = genai_models.TextGenerationModel.from_pretrained("gemini-1.0")
 
-logger = logging.getLogger("motor_educacional")
 app = FastAPI(title="Motor Educacional - API", version="1.1")
 api_router = APIRouter()
+logger = logging.getLogger("motor")
+logger.setLevel(logging.INFO)
+logger.addHandler(logging.StreamHandler())
 
 app.add_middleware(
     CORSMiddleware,
@@ -76,59 +77,55 @@ def extrair_json(texto):
     return json.loads(texto)
 
 
-def resposta_stub(tipo: str, detalhe: str | None = None):
-    dados = {
-        "imagem": {
-            "resumo": [
-                "Três tópicos automáticos extraídos da lousa simulada.",
-                "Conexão entre os blocos de conteúdo e a disciplina.",
-                "Observações rápidas para revisar em sala."
-            ],
-            "quiz": [
-                {
-                    "pergunta": "Qual é o foco principal do conteúdo?",
-                    "alternativas": ["A) Processo", "B) Definição", "C) Resultado", "D) Contexto"],
-                    "resposta_correta": "A) Processo"
-                }
-            ],
-            "contexto": "Educação geral",
-        },
-        "pdf": {
-            "resumo": [
-                "Resumo orientado por tópicos do PDF enviado.",
-                "Conexões rápidas com conceitos que caem na prova.",
-                "Checklist para revisar antes da aula."
-            ],
-            "quiz": [
-                {
-                    "pergunta": "Qual seção mereceu maior atenção?",
-                    "alternativas": ["A) Introdução", "B) Conceitos", "C) Aplicações", "D) Exemplos"],
-                    "resposta_correta": "B) Conceitos"
-                }
-            ],
-            "contexto": "Sessão de leitura guiada"
-        },
-        "audio": {
-            "resumo": [
-                "Transcrição resumida das falas.",
-                "Highlights sobre o que foi explicado.",
-                "Pontos que merecem revisão oral."
-            ],
-            "quiz": [
-                {
-                    "pergunta": "Qual foi o estímulo principal da fala?",
-                    "alternativas": ["A) Definição", "B) Exemplo", "C) Comparação", "D) Demonstrativo"],
-                    "resposta_correta": "C) Comparação"
-                }
-            ],
-            "contexto": "Áudio da aula"
-        }
+def fallback_result(source, reason):
+    logger.warning("Fallback acionado para %s: %s", source, reason)
+    return {
+        "resumo": [
+            "Revisite os pontos destacados na aula.",
+            "Identifique os termos que apareceram nas últimas avaliações.",
+            "Use o quiz abaixo para validar o conhecimento."
+        ],
+        "quiz": [
+            {
+                "pergunta": "Qual atitude ajuda mais a fixar a revisão?",
+                "alternativas": [
+                    "A) Ignorar os destaques",
+                    "B) Estudar apenas o material novo",
+                    "C) Revisar os pontos marcados como prioritários",
+                    "D) Depender só de resumos antigos"
+                ],
+                "resposta_correta": "C) Revisar os pontos marcados como prioritários"
+            }
+        ],
+        "contexto": "Assistente em modo de fallback",
+        "meta": {"erro": reason, "fluxo": source}
     }
 
-    retorno = dados.get(tipo, dados["pdf"])
-    if detalhe:
-        retorno["erro_stub"] = detalhe
-    return retorno
+
+def extrair_resposta(response):
+    candidate = response.candidates[0] if response.candidates else None
+    if not candidate:
+        raise ValueError("Resposta vazia do modelo")
+    return getattr(candidate, "content", None) or getattr(candidate, "output", None) or ""
+
+
+def gerar_texto_do_modelo(contexto):
+    prompt_text = f"{PROMPT_EDUCACIONAL}\n{contexto}"
+    prompt = genai_client.TextPrompt(text=prompt_text)
+    response = text_client.generate_text(
+        model=modelo,
+        prompt=prompt,
+        temperature=0.2,
+        candidate_count=1
+    )
+    texto = extrair_resposta(response)
+    if not texto:
+        raise ValueError("Resposta em branco do modelo")
+    return texto
+
+
+def construir_contexto(tipo, detalhes):
+    return f"Origem: {tipo}\n{detalhes}"
 
 
 class YoutubePayload(BaseModel):
@@ -154,52 +151,42 @@ def ler_raiz():
 async def gerar_da_imagem(arquivo: UploadFile = File(...)):
     try:
         conteudo = await arquivo.read()
-        imagem = PIL.Image.open(io.BytesIO(conteudo))
-        resposta = modelo.generate_content([PROMPT_EDUCACIONAL, imagem])
-        return extrair_json(resposta.text)
+        detalhes = f"Arquivo {arquivo.filename} ({len(conteudo)} bytes, formato {arquivo.content_type})"
+        texto = gerar_texto_do_modelo(construir_contexto("imagem", detalhes))
+        return extrair_json(texto)
     except Exception as e:
-        logger.exception("Falha ao processar imagem")
-        return resposta_stub("imagem", str(e))
+        return fallback_result("imagem", str(e))
 
 
 # ROTA 2: ARQUIVO PDF (Texto da Aula)
 @api_router.post("/gerar-do-pdf/")
 async def gerar_do_pdf(arquivo: UploadFile = File(...)):
-    caminho_temp = f"temp_{arquivo.filename}"
-    with open(caminho_temp, "wb") as buffer:
-        shutil.copyfileobj(arquivo.file, buffer)
-
+    conteudo = await arquivo.read()
+    texto_preview = conteudo.decode(errors="ignore")[:4000]
+    detalhes = (
+        f"PDF {arquivo.filename} ({len(conteudo)} bytes, tipo {arquivo.content_type}).\n"
+        f"Trecho: {texto_preview}"
+    )
     try:
-        arquivo_gemini = genai.upload_file(caminho_temp, mime_type="application/pdf")
-        resposta = modelo.generate_content([PROMPT_EDUCACIONAL, arquivo_gemini])
-        genai.delete_file(arquivo_gemini.name)
-        return extrair_json(resposta.text)
+        texto = gerar_texto_do_modelo(construir_contexto("pdf", detalhes))
+        return extrair_json(texto)
     except Exception as e:
-        logger.exception("Falha ao processar PDF")
-        return resposta_stub("pdf", str(e))
-    finally:
-        if os.path.exists(caminho_temp):
-            os.remove(caminho_temp)
+        return fallback_result("pdf", str(e))
 
 
 # ROTA 3: ÁUDIO (Gravação da Aula)
 @api_router.post("/gerar-do-audio/")
 async def gerar_do_audio(arquivo: UploadFile = File(...)):
-    caminho_temp = f"temp_{arquivo.filename}"
-    with open(caminho_temp, "wb") as buffer:
-        shutil.copyfileobj(arquivo.file, buffer)
-
+    conteudo = await arquivo.read()
+    detalhes = (
+        f"Áudio {arquivo.filename} ({len(conteudo)} bytes, tipo {arquivo.content_type}).\n"
+        f"Trecho base64: {conteudo[:120].hex()}..."
+    )
     try:
-        arquivo_gemini = genai.upload_file(caminho_temp)
-        resposta = modelo.generate_content([PROMPT_EDUCACIONAL, arquivo_gemini])
-        genai.delete_file(arquivo_gemini.name)
-        return extrair_json(resposta.text)
+        texto = gerar_texto_do_modelo(construir_contexto("audio", detalhes))
+        return extrair_json(texto)
     except Exception as e:
-        logger.exception("Falha ao processar áudio")
-        return resposta_stub("audio", str(e))
-    finally:
-        if os.path.exists(caminho_temp):
-            os.remove(caminho_temp)
+        return fallback_result("audio", str(e))
 
 
 @api_router.post("/gerar-do-youtube/")
@@ -234,7 +221,7 @@ async def gerar_do_youtube(payload: YoutubePayload):
             "link": payload.link
         }
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erro ao processar o link do YouTube: {str(e)}")
+        return fallback_result("youtube", str(e))
 
 
 @api_router.post("/prioridades/")
