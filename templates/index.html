@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Motor Educacional</title>
+  <meta name="description" content="Upcycle do conteúdo das aulas em resumos e quizzes prontos para os alunos.">
+  <link rel="preload" href="/static/styles.css" as="style">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+
+<body>
+  <header class="hero">
+    <p class="eyebrow">Motor Educacional</p>
+    <h1>Transforme aulas em resumos e quizzes guiados por IA.</h1>
+    <p>Faça upload de fotos, PDFs ou áudios e receba material de estudo acessível, pronto para compartilhar.</p>
+    <div class="hero-actions" role="group" aria-label="Escolha o tipo de arquivo">
+      <button type="button" data-target="imagens" class="primary">Foto da lousa</button>
+      <button type="button" data-target="pdf" class="primary outline">PDF da aula</button>
+      <button type="button" data-target="audio" class="primary outline">Áudio / gravação</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="form-grid">
+      <article class="form-card" id="imagens">
+        <h2>Foto da lousa</h2>
+        <p>Ideal para anotações feitas presencialmente. A IA identifica os destaques e gera resumos em JSON.</p>
+        <form data-endpoint="/gerar-da-imagem/" aria-describedby="image-help" novalidate>
+          <label for="foto-lousa">Anexe uma imagem clara da lousa</label>
+          <input id="foto-lousa" name="arquivo" type="file" accept="image/*" required>
+          <p id="image-help" class="helper-text">Formatos PNG, JPG, JPEG – ilumine a lousa para melhorar o reconhecimento.</p>
+          <button type="submit" class="primary">Gerar material</button>
+          <div class="form-status" role="status" aria-live="polite"></div>
+        </form>
+      </article>
+
+      <article class="form-card" id="pdf">
+        <h2>PDF / texto digital</h2>
+        <p>Envie o roteiro da aula ou slides para receber tópicos e quiz prontos.</p>
+        <form data-endpoint="/gerar-do-pdf/" aria-describedby="pdf-help" novalidate>
+          <label for="arquivo-pdf">Escolha o PDF da aula</label>
+          <input id="arquivo-pdf" name="arquivo" type="file" accept="application/pdf" required>
+          <p id="pdf-help" class="helper-text">PDFs com texto nativo respondem mais rápido. Use OCR antes, se necessário.</p>
+          <button type="submit" class="primary">Processar PDF</button>
+          <div class="form-status" role="status" aria-live="polite"></div>
+        </form>
+      </article>
+
+      <article class="form-card" id="audio">
+        <h2>Áudio ou gravação</h2>
+        <p>Envie gravações para gerar o resumo e o quiz em poucos segundos.</p>
+        <form data-endpoint="/gerar-do-audio/" aria-describedby="audio-help" novalidate>
+          <label for="arquivo-audio">Carregue o áudio da aula (mp3, m4a, wav)</label>
+          <input id="arquivo-audio" name="arquivo" type="file" accept="audio/*" required>
+          <p id="audio-help" class="helper-text">Áudios com voz clara melhoram a transcrição.</p>
+          <button type="submit" class="primary">Gerar do áudio</button>
+          <div class="form-status" role="status" aria-live="polite"></div>
+        </form>
+      </article>
+    </section>
+
+    <section class="results">
+      <h2>Resultados</h2>
+      <p>Os dados retornados chegam em formato JSON e são mostrados abaixo para revisar antes de compartilhar.</p>
+      <div id="results-container" role="region" aria-live="polite" class="results-card">
+        <pre id="results-output">Nenhum resultado ainda.</pre>
+      </div>
+    </section>
+
+    <section class="integrations">
+      <h2>Integrações</h2>
+      <p>Em execução contínua com serviços confiáveis.</p>
+      <div class="integration-grid">
+        {% for integration in integrations %}
+        <article class="integration-card">
+          <header>
+            <h3>{{ integration.name }}</h3>
+            <span class="status" aria-label="Status {{ integration.status }}">{{ integration.status }}</span>
+          </header>
+          <p>{{ integration.description }}</p>
+        </article>
+        {% endfor %}
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <p>Precisa de outra integração? Entre em contato com a equipe do Motor Educacional.</p>
+  </footer>
+
+  <script>
+    const heroButtons = document.querySelectorAll('.hero-actions button');
+    heroButtons.forEach((button) => {
+      button.addEventListener('click', () => {
+        const target = document.getElementById(button.dataset.target);
+        if (target) {
+          target.scrollIntoView({ block: 'start', behavior: 'smooth' });
+          target.querySelector('input')?.focus();
+        }
+      });
+    });
+
+    const forms = document.querySelectorAll('form[data-endpoint]');
+    const statusMap = {
+      idle: 'Pronto para envio.',
+      loading: 'Enviando arquivo...',
+      success: 'Resposta recebida.',
+      error: 'Erro ao processar.'
+    };
+
+    const resultsOutput = document.getElementById('results-output');
+
+    forms.forEach(form => {
+      const statusEl = form.querySelector('.form-status');
+      form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const endpoint = form.dataset.endpoint;
+        statusEl.textContent = statusMap.loading;
+        form.querySelector('button[type="submit"]').disabled = true;
+        const formData = new FormData(form);
+
+        try {
+          const response = await fetch(endpoint, {
+            method: 'POST',
+            body: formData,
+          });
+          if (!response.ok) {
+            throw new Error('Erro na requisição');
+          }
+          const data = await response.json();
+          resultsOutput.textContent = JSON.stringify(data, null, 2);
+          statusEl.textContent = statusMap.success;
+        } catch (error) {
+          statusEl.textContent = statusMap.error;
+          resultsOutput.textContent = error.message;
+        } finally {
+          form.reset();
+          form.querySelector('button[type="submit"]').disabled = false;
+        }
+      });
+    });
+  </script>
+</body>
+
+</html>
